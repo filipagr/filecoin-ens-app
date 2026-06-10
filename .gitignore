@@ -1,0 +1,14 @@
+node_modules
+.next
+out
+.env
+.env*.local
+*.log
+.DS_Store
+
+# local agent / editor config
+.claude/
+
+# IPNS signing keys — NEVER commit these
+*.ipns.key
+*.key
