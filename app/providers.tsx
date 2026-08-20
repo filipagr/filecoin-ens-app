@@ -1,18 +1,22 @@
 "use client";
 
-import { WagmiProvider, createConfig, http } from "wagmi";
+import { WagmiProvider, createConfig, http, fallback } from "wagmi";
 import { injected } from "wagmi/connectors";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { filecoinCalibration, sepolia } from "../lib/chains";
+import { filecoinMainnet, mainnet } from "../lib/chains";
 
-// Single wallet, two chains. The user signs USDFC/storage txs on Filecoin
-// Calibration and the ENS setContenthash tx on Sepolia.
+// Two chains: Filecoin mainnet for storage payments, Ethereum mainnet for ENS.
 export const wagmiConfig = createConfig({
-  chains: [filecoinCalibration, sepolia],
+  chains: [filecoinMainnet, mainnet],
   connectors: [injected()],
   transports: {
-    [filecoinCalibration.id]: http(),
-    [sepolia.id]: http(),
+    [filecoinMainnet.id]: http(),
+    [mainnet.id]: fallback([
+      http("https://cloudflare-eth.com"),
+      http("https://eth.llamarpc.com"),
+      http("https://rpc.ankr.com/eth"),
+      http("https://1rpc.io/eth"),
+    ]),
   },
 });
 

@@ -33,7 +33,7 @@ export async function makeSynapse(
   return await Synapse.create({
     transport: custom(provider),
     account,
-    chain,
+    chain: chain as any,
     withCDN: true, // route retrieval through FilBeam CDN
     source: SOURCE,
   });

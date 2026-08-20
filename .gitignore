@@ -12,3 +12,6 @@ out
 # IPNS signing keys — NEVER commit these
 *.ipns.key
 *.key
+
+# TypeScript incremental build cache
+tsconfig.tsbuildinfo

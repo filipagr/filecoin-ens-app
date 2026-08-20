@@ -1,26 +1,15 @@
-import { defineChain } from "viem";
-import { sepolia } from "viem/chains";
+import { mainnet as synapseMainnet, calibration as synapseCalibration } from "@filoz/synapse-core/chains";
+import { mainnet } from "viem/chains";
 
 /**
- * Filecoin Calibration testnet (FEVM). This is where USDFC storage payments
- * happen. ENS lives on Ethereum (Sepolia for testing), so the user's wallet
- * operates on BOTH chains and switches between them during the flow.
+ * Use the SDK's chain objects directly — Synapse.create() does an identity
+ * check and rejects a custom defineChain() even if the id matches.
  */
-export const filecoinCalibration = defineChain({
-  id: 314159,
-  name: "Filecoin Calibration",
-  nativeCurrency: { name: "tFIL", symbol: "tFIL", decimals: 18 },
-  rpcUrls: {
-    default: { http: ["https://api.calibration.node.glif.io/rpc/v1"] },
-  },
-  blockExplorers: {
-    default: { name: "Filfox", url: "https://calibration.filfox.info/en" },
-  },
-  testnet: true,
-});
+export const filecoinMainnet = synapseMainnet;
+export const filecoinCalibration = synapseCalibration;
 
-export { sepolia };
+// ENS lives on Ethereum mainnet.
+export { mainnet };
 
-// USDFC token on Calibration. Confirm the current address in the Filecoin
-// Onchain Cloud docs before mainnet/production use.
+export const USDFC_MAINNET = "0x80B98d3aa09ffff255c3ba4A241111Ff1262F045";
 export const USDFC_CALIBRATION = "0xb3042734b608a1B16e9e86B374A3f3e389B4cDf0";
