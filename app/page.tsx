@@ -20,6 +20,35 @@ import { ManageView } from "./ManageView";
 const MONTHS_RUNWAY = 12;
 type StepState = "pending" | "active" | "done" | "error";
 
+/**
+ * Turn raw SDK / wallet errors into a sentence a non-developer can act on.
+ * Matches on substrings of the underlying message; falls back to the original
+ * message (trimmed of noisy "Details:" tails) when nothing is recognised.
+ */
+function humanizeError(e: any): string {
+  const raw = String(e?.shortMessage ?? e?.message ?? e ?? "").trim();
+  const m = raw.toLowerCase();
+
+  if (m.includes("no endorsed provider") || m.includes("failed health check"))
+    return "No Filecoin storage provider is available right now. They're temporarily failing health checks. This is on the network, not your site. Please try again in a few minutes.";
+  if (m.includes("user rejected") || m.includes("user denied") || m.includes("rejected the request"))
+    return "You cancelled the request in your wallet. Nothing was charged. Click the button again when you're ready.";
+  if (m.includes("insufficient funds") || m.includes("insufficient balance") || m.includes("exceeds balance"))
+    return "Your wallet doesn't have enough funds for this transaction. Top up USDFC (and tFIL for gas) and try again.";
+  if (m.includes("chain mismatch") || m.includes("does not match") || m.includes("wrong network"))
+    return "Your wallet is on the wrong network. Approve the network switch when prompted, then retry.";
+  if (m.includes("no ipns") || m.includes("ipns key"))
+    return "No IPNS key is loaded. Create a new IPNS name, or load your saved .ipns.key to update an existing site.";
+  if (m.includes("timeout") || m.includes("timed out"))
+    return "The request timed out. The network may be slow. Please try again.";
+  if (m.includes("failed to fetch") || m.includes("network error") || m.includes("networkerror"))
+    return "Couldn't reach the network. Check your connection and try again.";
+
+  // Unknown error: show the cleanest form of the real message.
+  const cleaned = raw.split(/\.\s*(?:Details|Request Arguments|Version):/i)[0].trim();
+  return cleaned || "Something went wrong. Please try again.";
+}
+
 export default function Home() {
   const { address, isConnected, chainId, connector } = useAccount();
   const { connect, connectors, error: connectError } = useConnect();
@@ -50,9 +79,9 @@ export default function Home() {
 
   type SubStep = { label: string; detail: string; state: "idle" | "active" | "done" | "error" };
   const STORE_SUBSTEPS: SubStep[] = [
-    { label: "Pack files", detail: "Bundles your site into a CAR archive — no wallet needed.", state: "idle" },
-    { label: "Fund storage", detail: "One USDFC transaction — deposits funds and authorises the storage service.", state: "idle" },
-    { label: "Upload to Filecoin", detail: "Sends the CAR to the storage provider and registers it for IPFS retrieval.", state: "idle" },
+    { label: "Package your site", detail: "Bundles your files into one archive, right here in your browser. Nothing is sent yet.", state: "idle" },
+    { label: "Pay for storage", detail: "Approve one payment in your wallet (in USDFC). This covers about a year of hosting up front.", state: "idle" },
+    { label: "Upload your site", detail: "Sends your files to the storage network so they can be served on the web.", state: "idle" },
   ];
   const [substeps, setSubsteps] = useState<SubStep[]>(STORE_SUBSTEPS);
   const setSubstep = (i: number, state: SubStep["state"]) =>
@@ -85,7 +114,7 @@ export default function Home() {
   }, [files, address, connector, chainId]);
 
   const log = (m: string) => { setStatus(m); setIsErr(false); };
-  const fail = (e: any) => { setStatus(`${e?.message ?? e}`); setIsErr(true); };
+  const fail = (e: any) => { setStatus(humanizeError(e)); setIsErr(true); };
   const busy = busyStep !== 0;
 
   function copy(text: string) { navigator.clipboard?.writeText(text); }
@@ -138,7 +167,7 @@ export default function Home() {
         await publishCid(name, rootCid);
         setIpnsKey(handle.keyRaw); setIpnsName(handle.ipnsName);
         downloadKey(handle.keyRaw, handle.ipnsName.slice(0, 12));
-        log("Published. Key file downloaded — keep it to redeploy later.");
+        log("Published. Key file downloaded. Keep it to redeploy later.");
       }
     } catch (e) { fail(e); }
     finally { setBusyStep(0); }
@@ -149,7 +178,7 @@ export default function Home() {
       const raw = new Uint8Array(await file.arrayBuffer());
       const name = await loadName(raw);
       setIpnsKey(raw); setIpnsName(name.toString());
-      log(`IPNS key loaded — upload new files, then republish.`);
+      log(`IPNS key loaded. Upload new files, then republish.`);
     } catch (e) { fail(e); }
   }
 
@@ -175,11 +204,31 @@ export default function Home() {
   const s3: StepState = busyStep === 3 ? "active" : (ipnsName && rootCid) ? "done" : rootCid ? "active" : "pending";
   const s4: StepState = busyStep === 4 ? "active" : ensTx ? "done" : (ipnsName && rootCid) ? "active" : "pending";
 
+  const onFilecoin = chainId === filecoinMainnet.id;
+  const onEthereum = chainId === mainnet.id;
   const netLabel =
-    chainId === filecoinMainnet.id ? "Filecoin" :
-    chainId === mainnet.id ? "Ethereum" :
-    `Chain ${chainId}`;
-  const netOk = chainId === filecoinMainnet.id || chainId === mainnet.id;
+    onFilecoin ? "Filecoin" :
+    onEthereum ? "Ethereum" :
+    `Unknown network`;
+  const netOk = onFilecoin || onEthereum;
+
+  /**
+   * Per-step network note. Steps run on different networks (storage on Filecoin,
+   * ENS on Ethereum) and the app switches for you; this just says so up front.
+   */
+  function NetHint({ need }: { need: "filecoin" | "ethereum" }) {
+    if (!mounted || !isConnected) return null;
+    const here = need === "filecoin" ? onFilecoin : onEthereum;
+    const wantLabel = need === "filecoin" ? "Filecoin" : "Ethereum";
+    return (
+      <div className={`net-hint${here ? " ok" : ""}`}>
+        <span className={`disc${here ? "" : " warn"}`} />
+        {here
+          ? <>Your wallet is on <strong>{wantLabel}</strong>, ready for this step.</>
+          : <>This step runs on <strong>{wantLabel}</strong>. Your wallet is on {netLabel}, so we’ll ask it to switch when you continue.</>}
+      </div>
+    );
+  }
 
   function ConnectButton() {
     return (
@@ -251,8 +300,9 @@ export default function Home() {
       </div>
 
       <p className="page-sub">
-        Store a static site on Filecoin, get a stable IPNS name, point your ENS domain at it once.
-        Redeploys are one click — no new ENS transaction.
+        Publish a website that you fully own, with no hosting company and no monthly hosting bill.
+        Your files live on a decentralized network and load at your own <strong>.eth</strong> address.
+        Set it up once; after that, every update is a single click.
       </p>
 
       {/* ── Tab bar ── */}
@@ -279,7 +329,7 @@ export default function Home() {
         <Step n={1} state={s1} busy={false}>
           <div className="card">
             <div className="card-title">Choose your site</div>
-            <p className="card-sub">A single index.html or a full folder — served from /</p>
+            <p className="card-sub">Pick your website’s files: a single index.html page, or a whole folder.</p>
 
             <label className={`drop-zone${files ? " has-files" : ""}`}>
               <input type="file" multiple onChange={(e) => setFiles(e.target.files)} />
@@ -297,13 +347,13 @@ export default function Home() {
               )}
             </label>
 
-            <div className="or-row">redeploying?</div>
+            <div className="or-row">updating an existing site?</div>
 
             <div className="key-row">
-              <span className="key-label">Load your IPNS key to update an existing site</span>
+              <span className="key-label">Load the key file you saved to update a site you already published</span>
               <label className="file-btn">
                 <input type="file" onChange={(e) => e.target.files?.[0] && handleImportKey(e.target.files[0])} />
-                {ipnsKey ? "Replace key" : "Load .ipns.key"}
+                {ipnsKey ? "Replace key file" : "Load key file"}
               </label>
             </div>
 
@@ -320,12 +370,12 @@ export default function Home() {
         {/* ── Step 2 ── */}
         <Step n={2} state={s2} busy={busyStep === 2}>
           <div className="card">
-            <div className="card-title">Pay &amp; store on Filecoin</div>
+            <div className="card-title">Save your site on Filecoin</div>
             <p className="card-sub">
-              {files && !costEstimate && !costLoading && chainId !== filecoinMainnet.id
-                ? "Switch to Filecoin mainnet to see a cost estimate before paying."
-                : "Three steps — only the second requires a wallet signature."}
+              This stores your files on Filecoin, a decentralized storage network.
+              It runs in three parts, and only one asks you to approve a payment in your wallet.
             </p>
+            <NetHint need="filecoin" />
 
             {costLoading && (
               <div className="cost-row">
@@ -360,11 +410,11 @@ export default function Home() {
 
             <button className="btn btn-primary" disabled={!files || busy} onClick={handleStore}>
               {busyStep === 2 && <span className="spin" />}
-              {busyStep === 2 ? "Working…" : "Pay & store"}
+              {busyStep === 2 ? "Working…" : "Pay & save site"}
             </button>
 
-            {rootCid && <Chip ok label="ipfs" val={rootCid} onCopy={() => copy(rootCid)} />}
-            {pieceCid && <Chip label="piece" val={pieceCid} onCopy={() => copy(pieceCid)} />}
+            {rootCid && <Chip ok label="site ID" hint="Your site's content identifier on IPFS" val={rootCid} onCopy={() => copy(rootCid)} />}
+            {pieceCid && <Chip label="storage ID" hint="The identifier for your stored copy on Filecoin" val={pieceCid} onCopy={() => copy(pieceCid)} />}
           </div>
         </Step>
 
@@ -372,24 +422,26 @@ export default function Home() {
         <Step n={3} state={s3} busy={busyStep === 3}>
           <div className="card">
             <div className="card-title">
-              {ipnsKey ? "Republish your IPNS name" : "Create an IPNS name"}
+              {ipnsKey ? "Update your permanent address" : "Create a permanent address"}
             </div>
             <p className="card-sub">
               {ipnsKey
-                ? "Updates your existing IPNS name to point at this new version. No wallet needed."
+                ? "Points your existing permanent address at this new version of the site. No payment, no wallet needed."
                 : <>
-                    IPNS is a stable address that you can update over time — think of it as a pointer.
-                    Your ENS name will point at this IPNS address, and each time you redeploy you just move the pointer.
-                    No new ENS transaction, no new ENS fees. No wallet needed for this step.
+                    This creates one permanent web address for your site that never changes, even when you
+                    update the site later. In the next step you’ll connect your .eth name to it, just once.
+                    After that, every update simply refreshes this address: no new blockchain transaction and no fees.
+                    This step is free and doesn’t touch your wallet.
                     <br /><br />
-                    A <strong style={{ color: "var(--text)", fontWeight: 500 }}>.ipns.key file</strong> will download automatically — save it somewhere safe. There is no way to recover it, and without it you cannot update your site in the future.
+                    A small <strong style={{ color: "var(--text)", fontWeight: 500 }}>key file</strong> will download automatically. Save it somewhere safe.
+                    It’s the only thing that lets you update your site later. It can’t be recovered if you lose it.
                   </>}
             </p>
             <button className="btn" disabled={!rootCid || busy} onClick={handlePublishIpns}>
               {busyStep === 3 && <span className="spin" />}
               {ipnsKey ? "Republish" : "Create & publish"}
             </button>
-            {ipnsName && rootCid && <Chip ok label="ipns" val={ipnsName} onCopy={() => copy(ipnsName)} />}
+            {ipnsName && rootCid && <Chip ok label="address" hint="Your site's permanent address (IPNS name)" val={ipnsName} onCopy={() => copy(ipnsName)} />}
           </div>
         </Step>
 
@@ -397,14 +449,15 @@ export default function Home() {
         <Step n={4} state={s4} busy={busyStep === 4}>
           <div className="card">
             <div className="card-title">
-              Point your ENS name at it
+              Connect your .eth name
               <span className="one-time">one time</span>
             </div>
             <p className="card-sub">
               {ipnsKey
-                ? "ENS already points at your IPNS name — redeploys just update the IPNS pointer, no new transaction."
-                : "Sets your ENS contenthash to ipns://… Once done, all future redeploys only touch IPNS."}
+                ? "Your .eth name is already linked to your permanent address, so there’s nothing to do here. Future updates skip this step entirely."
+                : "This links your .eth name to your site’s permanent address. It’s the only step that writes to the Ethereum blockchain, and you only do it once. Future updates never touch it again."}
             </p>
+            {!ipnsKey && <NetHint need="ethereum" />}
             <div className="row">
               {ensNamesLoading ? (
                 <span style={{ fontSize: 12.5, color: "var(--text-3)", display: "flex", alignItems: "center", gap: 6 }}>
@@ -419,18 +472,18 @@ export default function Home() {
               ) : (
                 <input
                   className="input"
-                  placeholder={mounted && isConnected ? "No .eth names found — type manually" : "yourname.eth"}
+                  placeholder={mounted && isConnected ? "No .eth names found, type it manually" : "yourname.eth"}
                   value={ensName}
                   onChange={(e) => setEnsName(e.target.value)}
                 />
               )}
               <button className="btn btn-primary" disabled={!ipnsName || !ensName || busy} onClick={handleSetEns}>
                 {busyStep === 4 && <span className="spin" />}
-                Set ENS
+                Connect name
               </button>
             </div>
             {ensTx && (
-              <Chip ok label="tx" val={ensTx} onCopy={() => copy(ensTx)}
+              <Chip ok label="transaction" hint="Your Ethereum transaction, the one-time on-chain link" val={ensTx} onCopy={() => copy(ensTx)}
                 extra={<a href={`https://${ensName}.limo`} target="_blank" rel="noreferrer">open {ensName}.limo →</a>}
               />
             )}
@@ -464,10 +517,10 @@ function Step({ n, state, busy, children }: { n: number; state: StepState; busy:
   );
 }
 
-function Chip({ label, val, onCopy, ok, extra }: { label: string; val: string; onCopy: () => void; ok?: boolean; extra?: React.ReactNode }) {
+function Chip({ label, val, onCopy, ok, extra, hint }: { label: string; val: string; onCopy: () => void; ok?: boolean; extra?: React.ReactNode; hint?: string }) {
   return (
     <div className={`chip${ok ? " ok" : ""}`}>
-      <span className="c-label">{label}</span>
+      <span className="c-label" title={hint}>{label}</span>
       <span className="c-val">{val}</span>
       <span className="c-copy" title="Copy" onClick={onCopy}>⧉</span>
       {extra && <span className="c-extra">{extra}</span>}
